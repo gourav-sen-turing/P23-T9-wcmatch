@@ -1,0 +1,13 @@
+# Core dependencies (wcmatch is usually lightweight)
+bracex
+
+# Development dependencies
+pytest
+coverage
+flake8
+mypy
+mkdocs
+
+# Test dependencies
+mock
+pytest-mock
