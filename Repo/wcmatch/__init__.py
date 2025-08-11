@@ -189,7 +189,7 @@ class FnCrawl(object):
     def on_skip(self, base, name):
         """On skip."""
 
-        return None
+        return True
 
     def on_error(self, base, name):
         """On error."""
@@ -219,7 +219,42 @@ class FnCrawl(object):
     def walk(self):
         """Start search for valid files."""
 
-        return iter([])
+        first_iter = True
+        for base, dirs, files in _os.walk(self.directory):
+            # Process files
+            for f in files:
+                if self._valid_file(base, f):
+                    match = self.on_match(base, f)
+                    if match is not None:
+                        yield match
+                else:
+                    skip = self.on_skip(base, f)
+                    if skip is not None:
+                        self._skipped += 1
+
+                # Check abort after processing each file
+                if self._abort:
+                    break
+
+            # Check abort after processing files in this directory
+            if self._abort:
+                # Clear dirs to stop recursion
+                dirs[:] = []
+                break
+
+            # Filter directories for recursion
+            if self.recursive:
+                # Filter out directories we shouldn't recurse into
+                filtered_dirs = []
+                for d in dirs:
+                    if self._valid_folder(base, d):
+                        filtered_dirs.append(d)
+                dirs[:] = filtered_dirs
+            else:
+                # Don't recurse
+                dirs[:] = []
+
+            first_iter = False
 
     def match(self):
         """Run the directory walker."""

@@ -1,4 +1,3 @@
-"""Wildcard parsing."""
 from __future__ import unicode_literals
 import os
 import re
@@ -66,10 +65,10 @@ class Parser(object):
             self.is_bytes = True
         else:
             self.is_bytes = False
-        self.string_escapes = flags & RAWSTRING
-        self.escape_chars = flags & ESCAPES
-        self.extra = not (flags & NOEXTRA)
-        self.pathname = flags & PATHNAME
+        self.string_escapes = bool(flags & RAWSTRING)
+        self.escape_chars = bool(flags & ESCAPES)
+        self.extra = not bool(flags & NOEXTRA)
+        self.pathname = bool(flags & PATHNAME)
         self.case_sensitive = _get_case(flags)
 
         # Set platform-specific values
@@ -130,8 +129,6 @@ class Parser(object):
                 try:
                     result.append(self._references(i, True))
                     if not self.escape_chars and i.previous() == ']':
-                        if self.pathname:
-                            result.append(self.seq_path)
                         end_stored = True
                         break
                 except PathNameException:
@@ -141,8 +138,14 @@ class Parser(object):
                     result.append(r'\\')
             elif c == '/':
                 if self.pathname:
-                    raise StopIteration
-                result.append(re.escape(self.norm_slash))
+                    # In pathname mode, / should match platform path separator(s)
+                    if not _is_case_sensitive():  # Windows
+                        # On Windows, / in char class should match both / and \
+                        result.append('/\\\\')
+                    else:
+                        result.append('/')
+                else:
+                    result.append(re.escape(self.norm_slash))
             elif c in _SET_OPERATORS:
                 # Escape &, |, and ~ to avoid &&, ||, and ~~
                 result.append('\\' + c)
@@ -153,8 +156,6 @@ class Parser(object):
 
         if not end_stored:
             result.append(']')
-            if self.pathname:
-                result.append(self.seq_path)
 
         return ''.join(result)
 
@@ -180,6 +181,10 @@ class Parser(object):
                 c = next(i)
         except StopIteration:
             raise SyntaxError('Incomplete named Unicode character at position %d!' % (index - 1))
+
+        if not name:
+            raise SyntaxError('Empty named Unicode character at position %d!' % (index - 1))
+
         nval = ord(unicodedata.lookup(''.join(name)))
         return nval
 
@@ -273,12 +278,10 @@ class Parser(object):
             # \/
             if sequence and self.pathname:
                 raise PathNameException
-            elif self.pathname:
+            else:
+                # Forward slash is not escapable - treat as literal \\ followed by /
                 value = r'\\'
                 i.rewind(1)
-            elif self.escape_chars or self.string_escapes:
-                c = self.norm_slash
-                value = re.escape(c)
         elif self.escape_chars:
             # \a, \b, \c, etc.
             value = re.escape(c)
@@ -292,10 +295,8 @@ class Parser(object):
             # Handle character notations in raw string mode
             if c in _STANDARD_ESCAPES:
                 # Standard escapes like \n, \t, etc.
-                if sequence:
-                    value = chr(ord(eval('"\\%s"' % c)))
-                else:
-                    value = eval('"\\%s"' % c)
+                # In raw string mode, these should be preserved as escape sequences
+                value = '\\' + c
             elif c in _CHAR_ESCAPES:
                 # \x hex escape
                 try:
@@ -315,7 +316,10 @@ class Parser(object):
                 # \N{name} unicode name
                 try:
                     value = self._convert_value(self._get_unicode_name(index, i), sequence)
-                except (StopIteration, SyntaxError):
+                except (StopIteration, SyntaxError) as e:
+                    # Re-raise all SyntaxErrors from \N processing
+                    if isinstance(e, SyntaxError):
+                        raise
                     i.rewind(i.index - index - 1)
                     value = r'\\' + c
             elif c in _OCTAL:
@@ -329,51 +333,6 @@ class Parser(object):
                 raise PathNameException
             value = r'\\' + c
         return value
-
-    # def _handle_tilde(self, i, directory_start=False):
-    #     """Directory start."""
-
-    #     value = '~'
-    #     if directory_start and self.pathname:
-    #         try:
-    #             index = i.index
-    #             c = next(i)
-    #             if c == '\\' and (self.bslash_abort or self.escape_chars):
-    #                 try:
-    #                     self._references(i, True)
-    #                     # Was not what we expected
-    #                     # Backout and assume not a home directory
-    #                 except PathNameException:
-    #                     # Looks like escape was a valid slash
-    #                     # Store pattern accordingly
-    #                     if self.is_bytes:
-    #                         value = os.path.expanduser(b'~').encode('latin-1')
-    #                     else:
-    #                         value = os.path.expanduser('~')
-    #                 except StopIteration:
-    #                     # Ran out of characters so assume backslash
-    #                     # count as a double star
-    #                     if self.slash == '\\':
-    #                         if self.is_bytes:
-    #                             value = os.path.expanduser(b'~').encode('latin-1')
-    #                         else:
-    #                             value = os.path.expanduser('~')
-    #             elif c == '/':
-    #                 # Found slash
-    #                 if self.is_bytes:
-    #                     value = os.path.expanduser(b'~').encode('latin-1')
-    #                 else:
-    #                     value = os.path.expanduser('~')
-    #             # Backout and hanlde slashes later
-    #             i.rewind(i.index - index)
-    #         except StopIteration:
-    #             # Could not acquire directory slash due to no more characters
-    #             # Use double star
-    #             if self.is_bytes:
-    #                 value = os.path.expanduser(b'~').encode('latin-1')
-    #             else:
-    #                 value = os.path.expanduser('~')
-    #     return value
 
     def _handle_star(self, i, directory_start=False):
         """Handle star."""
@@ -441,8 +400,6 @@ class Parser(object):
         for c in i:
             if c == '*':
                 current.append(self._handle_star(i, first))
-            # elif c == '~' and first:
-            #     current.append(self._handle_tilde(i, first))
             elif c == '?':
                 current.append('.')
             elif self.extra and c == '|':
