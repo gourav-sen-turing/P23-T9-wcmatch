@@ -69,20 +69,13 @@ class Parser(object):
         self.string_escapes = flags & RAWSTRING
         self.escape_chars = flags & ESCAPES
         self.extra = not (flags & NOEXTRA)
-        self.pathname = flags & PATHNAME
+        self.pathname = False
         self.case_sensitive = _get_case(flags)
-        if util.platform() == "windows":
-            self.slash_val = (ord('\\'), ord('/'))
-            self.star = r'[^\\]*'
-            self.seq_path = r'(?<![\\])'
-            self.bslash_abort = self.pathname
-            self.norm_slash = '\\'
-        else:
-            self.slash_val = (ord('/'),)
-            self.star = r'[^\/]*'
-            self.seq_path = r'(?<![\/])'
-            self.bslash_abort = False
-            self.norm_slash = '/'
+        self.slash_val = (ord('/'),)
+        self.star = r'.*'
+        self.seq_path = r'(?<![\/])'
+        self.bslash_abort = False
+        self.norm_slash = '/'
 
     def _sequence(self, i):
         """Handle fnmatch character group."""
@@ -259,22 +252,7 @@ class Parser(object):
         index = i.index
         value = ''
         c = next(i)
-        if not self.is_bytes and self.string_escapes and c in 'N':
-            # \N{Name}
-            value = self._convert_value(self._get_unicode_name(index, i), sequence)
-        elif self.string_escapes and c in _OCTAL:
-            # \000
-            value = self._convert_value(self._get_octal(c, i), sequence)
-        elif not self.is_bytes and self.string_escapes and c in _UCHAR_ESCAPES:
-            # \u, \U,
-            value = self._convert_value(self._get_unicode(i, c == "U"), sequence)
-        elif self.string_escapes and c in _CHAR_ESCAPES:
-            # \x
-            value = self._convert_value(self._get_byte(i), sequence)
-        elif self.string_escapes and c in _STANDARD_ESCAPES:
-            # \n, \v, etc. and \x.
-            value = '\\' + c
-        elif c == '\\':
+        if c == '\\':
             # \\
             if sequence and self.bslash_abort:
                 raise PathNameException
@@ -355,51 +333,7 @@ class Parser(object):
     def _handle_star(self, i, directory_start=False):
         """Handle star."""
 
-        value = '.*' if not self.pathname else self.star
-        if directory_start and self.pathname:
-            try:
-                c = next(i)
-                if c != '*':
-                    i.rewind(1)
-                    raise StopIteration
-            except StopIteration:
-                # Could not acquire a second star, so assume single star pattern
-                return value
-
-            try:
-                index = i.index
-                c = next(i)
-                if c == '\\' and (self.bslash_abort or self.escape_chars):
-                    try:
-                        self._references(i, True)
-                        # Was not what we expected
-                        # Assume two single stars
-                        value += value
-                    except PathNameException:
-                        # Looks like escape was a valid slash
-                        # Store pattern accordingly
-                        value = r'.*'
-                    except StopIteration:
-                        # Ran out of characters so assume backslash
-                        # count as a double star
-                        if self.slash == '\\':
-                            value = r'.*'
-                        else:
-                            value += value
-                elif c == '/':
-                    # Found slash
-                    value = r'.*'
-                else:
-                    # There was no start of next directory
-                    # Assume two single stars
-                    value += value
-                # Backout and handle slashes later
-                i.rewind(i.index - index)
-            except StopIteration:
-                # Could not acquire directory slash due to no more characters
-                # Use double star
-                value = '.*'
-
+        value = '.*'
         return value
 
     def parse(self):

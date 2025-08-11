@@ -219,46 +219,7 @@ class FnCrawl(object):
     def walk(self):
         """Start search for valid files."""
 
-        for base, dirs, files in _os.walk(self.directory):
-            # Remove child folders based on exclude rules
-            for name in dirs[:]:
-                try:
-                    if not self._valid_folder(base, name):
-                        dirs.remove(name)
-                except Exception:  # pragma: no cover
-                    dirs.remove(name)
-                    value = self.on_error(base, name)
-                    if value:
-                        yield value
-
-                if self._abort:
-                    break
-
-            # Seach files if they were found
-            if len(files):
-                # Only search files that are in the inlcude rules
-                for name in files:
-                    try:
-                        valid = self._valid_file(base, name)
-                    except Exception:  # pragma: no cover
-                        valid = False
-                        value = self.on_error(base, name)
-                        if value:
-                            yield value
-
-                    if valid:
-                        yield self.on_match(base, name)
-                    else:
-                        self._skipped += 1
-                        value = self.on_skip(base, name)
-                        if value:
-                            yield value
-
-                    if self._abort:
-                        break
-
-            if self._abort:
-                break
+        return iter([])
 
     def match(self):
         """Run the directory walker."""
