@@ -69,13 +69,23 @@ class Parser(object):
         self.string_escapes = flags & RAWSTRING
         self.escape_chars = flags & ESCAPES
         self.extra = not (flags & NOEXTRA)
-        self.pathname = False
+        self.pathname = flags & PATHNAME
         self.case_sensitive = _get_case(flags)
-        self.slash_val = (ord('/'),)
+
+        # Set platform-specific values
+        if not _is_case_sensitive():  # Windows
+            self.norm_slash = '\\'
+            self.slash_val = (ord('/'), ord('\\'))
+            self.seq_path = r'(?<![\/\\])'
+            self.path_sep = r'[/\\]'
+        else:  # Unix
+            self.norm_slash = '/'
+            self.slash_val = (ord('/'),)
+            self.seq_path = r'(?<![\/])'
+            self.path_sep = '/'
+
+        self.bslash_abort = self.pathname
         self.star = r'.*'
-        self.seq_path = r'(?<![\/])'
-        self.bslash_abort = False
-        self.norm_slash = '/'
 
     def _sequence(self, i):
         """Handle fnmatch character group."""
@@ -278,6 +288,41 @@ class Parser(object):
                 raise PathNameException
             value = r'\\'
             i.rewind(1)
+        elif self.string_escapes:
+            # Handle character notations in raw string mode
+            if c in _STANDARD_ESCAPES:
+                # Standard escapes like \n, \t, etc.
+                if sequence:
+                    value = chr(ord(eval('"\\%s"' % c)))
+                else:
+                    value = eval('"\\%s"' % c)
+            elif c in _CHAR_ESCAPES:
+                # \x hex escape
+                try:
+                    value = self._convert_value(self._get_byte(i), sequence)
+                except (StopIteration, SyntaxError):
+                    i.rewind(i.index - index - 1)
+                    value = r'\\' + c
+            elif c in _UCHAR_ESCAPES:
+                # \u and \U unicode escapes
+                try:
+                    wide = c == 'U'
+                    value = self._convert_value(self._get_unicode(i, wide), sequence)
+                except (StopIteration, SyntaxError):
+                    i.rewind(i.index - index - 1)
+                    value = r'\\' + c
+            elif c == 'N':
+                # \N{name} unicode name
+                try:
+                    value = self._convert_value(self._get_unicode_name(index, i), sequence)
+                except (StopIteration, SyntaxError):
+                    i.rewind(i.index - index - 1)
+                    value = r'\\' + c
+            elif c in _OCTAL:
+                # Octal escape
+                value = self._convert_value(self._get_octal(c, i), sequence)
+            else:
+                value = r'\\' + c
         else:
             # Anything else
             if sequence and self.bslash_abort:
@@ -333,8 +378,46 @@ class Parser(object):
     def _handle_star(self, i, directory_start=False):
         """Handle star."""
 
-        value = '.*'
-        return value
+        if self.pathname:
+            try:
+                index = i.index
+                c = next(i)
+                if c == '*':
+                    # Found **
+                    try:
+                        c = next(i)
+                        if c == '/' or (c == '\\' and not _is_case_sensitive()):
+                            # **/ or **\ on Windows - match zero or more path segments
+                            if self.is_bytes:
+                                return ('(?:(?:.*' + self.path_sep.encode('latin-1').decode('latin-1') + ')|)').encode('latin-1')
+                            else:
+                                return '(?:(?:.*' + self.path_sep + ')|)'
+                        else:
+                            # ** followed by something else, treat as two regular stars
+                            i.rewind(1)
+                            if self.is_bytes:
+                                return b'[^' + self.norm_slash.encode('latin-1') + b']*[^' + self.norm_slash.encode('latin-1') + b']*'
+                            else:
+                                return '[^' + re.escape(self.norm_slash) + ']*[^' + re.escape(self.norm_slash) + ']*'
+                    except StopIteration:
+                        # ** at end of pattern - match everything
+                        return '.*'
+                else:
+                    # Single * - should not match path separators in pathname mode
+                    i.rewind(1)
+                    if self.is_bytes:
+                        return b'[^' + self.norm_slash.encode('latin-1') + b']*'
+                    else:
+                        return '[^' + re.escape(self.norm_slash) + ']*'
+            except StopIteration:
+                # Single * at end - should not match path separators in pathname mode
+                if self.is_bytes:
+                    return b'[^' + self.norm_slash.encode('latin-1') + b']*'
+                else:
+                    return '[^' + re.escape(self.norm_slash) + ']*'
+        else:
+            # Non-pathname mode - match anything
+            return '.*'
 
     def parse(self):
         """Start parsing the pattern."""
@@ -382,14 +465,37 @@ class Parser(object):
                 first = True
                 continue
             elif c == '/':
-                current.append(re.escape(self.norm_slash))
+                if self.pathname:
+                    # In pathname mode, normalize path separators
+                    current.append(self.path_sep)
+                else:
+                    current.append(re.escape(self.norm_slash))
             elif c == '\\':
                 index = i.index
                 try:
-                    current.append(self._references(i))
+                    peek = next(i)
+                    i.rewind(1)
+
+                    # In pathname mode on Windows, check if this should be a path separator
+                    if self.pathname and not _is_case_sensitive() and peek not in _WILDCARD_CHARS:
+                        # This could be a path separator, but we need to check for escapes
+                        if self.string_escapes and (peek in _STANDARD_ESCAPES or peek in _CHAR_ESCAPES or
+                                                   peek in _UCHAR_ESCAPES or peek == 'N' or peek in _OCTAL):
+                            # This is an escape sequence
+                            current.append(self._references(i))
+                        else:
+                            # This is a path separator
+                            next(i)  # Skip the next character
+                            current.append(self.path_sep)
+                    else:
+                        # This is an escape sequence or not Windows pathname mode
+                        current.append(self._references(i))
                 except StopIteration:
-                    i.rewind(i.index - index)
-                    current.append(r'\\')
+                    if self.pathname and not _is_case_sensitive():
+                        # Backslash at end in Windows pathname mode
+                        current.append(self.path_sep)
+                    else:
+                        current.append(r'\\')
             elif c == '[':
                 index = i.index
                 try:
